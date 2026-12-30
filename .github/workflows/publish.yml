@@ -1,0 +1,49 @@
+name: Publish image
+
+# A tag named <folder>/<version> builds that folder and publishes
+# ghcr.io/<owner>/<folder>:<version> for amd64 and arm64.
+on:
+  push:
+    tags: ["*/*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
+      TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build, test and push
+        run: |
+          folder="${GITHUB_REF_NAME%%/*}"
+          image="ghcr.io/$GITHUB_REPOSITORY_OWNER/$folder:${GITHUB_REF_NAME#*/}-$ARCH"
+          docker build --progress plain \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$image" "$folder"
+          docker run --rm --interactive "$image" bash -l < "$folder/smoke-test.sh"
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+
+  # Joins both builds under one tag, only after both have passed.
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    env:
+      TOKEN: ${{ github.token }}
+    steps:
+      - name: Publish the multi-platform tag
+        run: |
+          image="ghcr.io/$GITHUB_REPOSITORY_OWNER/${GITHUB_REF_NAME%%/*}:${GITHUB_REF_NAME#*/}"
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create --tag "$image" "$image-amd64" "$image-arm64"
